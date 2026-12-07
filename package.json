@@ -1,13 +1,14 @@
 {
   "name": "w-quill-vue",
-  "version": "2.0.77",
+  "version": "2.0.78",
+  "description": "以Vue2封裝Quill之富文本編輯器元件套件",
   "main": "dist/w-quill-vue.umd.js",
   "dependencies": {
     "quill": "^2.0.3",
-    "wsemi": "^1.9.106"
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -22,7 +23,12 @@
     "tool",
     "quill",
     "vue",
-    "wrapper"
+    "wrapper",
+    "rich-text-editor",
+    "wysiwyg",
+    "quill2",
+    "富文本",
+    "編輯器"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"
