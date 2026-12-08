@@ -1,5 +1,5 @@
 /*!
- * w-quill-vue v2.0.79
+ * w-quill-vue v2.0.80
  * (c) 2018-2021 yuda-lyu(semisphere)
  * Released under the MIT License.
  */
