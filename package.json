@@ -1,11 +1,11 @@
 {
   "name": "w-quill-vue",
-  "version": "2.0.80",
+  "version": "2.0.81",
   "description": "以Vue2封裝Quill之富文本編輯器元件套件",
   "main": "dist/w-quill-vue.umd.js",
   "dependencies": {
     "quill": "^2.0.3",
-    "wsemi": "^1.9.109"
+    "wsemi": "^1.9.110"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.40"
