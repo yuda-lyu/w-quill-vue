@@ -1,14 +1,14 @@
 {
   "name": "w-quill-vue",
-  "version": "2.0.78",
+  "version": "2.0.79",
   "description": "以Vue2封裝Quill之富文本編輯器元件套件",
   "main": "dist/w-quill-vue.umd.js",
   "dependencies": {
     "quill": "^2.0.3",
-    "wsemi": "^1.9.107"
+    "wsemi": "^1.9.108"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.37"
+    "w-package-tools": "^1.1.39"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
