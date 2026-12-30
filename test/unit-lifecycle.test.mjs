@@ -1,137 +1,294 @@
-import assert from 'assert'
-import { mock } from 'node:test'
-import { loadComponent, makeWindow, makeVm } from './tools/loadWQuillVue.mjs'
+import assert from 'assert/strict'
+import { StubQuill, FakeNode, makeTarget, setGlobals, loadComponent, cleanup, makeVm } from './tools/loadWQuillVue.mjs'
 
 
-//規格出處: 維護者之修正要求: 銷毀元件時, window之mousemove監聽須解除(原以'mousedown'解除而殘留),
-//mounted時登錄於全域事件匯流排ev之disable/enable監聽須於銷毀時解除(不再以閉包持有已銷毀元件); 焦點行為不動.
-//本檔以替身(StubQuill,window)驅動元件之mounted/beforeDestroy, 元件程式碼與wsemi之evem為真實程式碼(test/tools/loadWQuillVue.mjs).
-//對應規則帳本R08(sgud/rule/rulebook.md).
+//unit-lifecycle, 掛載、離開編輯器之判定、銷毀(規則帳本 R03、R06、R08)
+//以替身驅動元件之真實程式碼(test/tools/loadWQuillVue.mjs); 真瀏覽器之行為見 e2e-leave、e2e-load
+let NAME = 'unit-lifecycle'
 
 
-describe('unit-lifecycle', function() {
+describe('unit-lifecycle:掛載、離開與銷毀', function() {
 
-    let win = null
     let loaded = null
-    let comp = null
+    let win = null
+    let doc = null
+    let restore = null
+    let outside = null
 
-    beforeEach(async function() {
-        win = makeWindow()
-        globalThis.window = win
-        loaded = await loadComponent('lifecycle')
-        comp = loaded.comp
-        mock.timers.enable({ apis: ['setTimeout'] }) //onLostFocus之50ms還原改以假時鐘推進, 不以真實延時等待
+    before(async function() {
+        loaded = await loadComponent(NAME, StubQuill)
+    })
+
+    after(function() {
+        cleanup(NAME)
+    })
+
+    beforeEach(function() {
+        win = makeTarget()
+        doc = makeTarget({ activeElement: null, visibilityState: 'visible' })
+        outside = new FakeNode()
+        restore = setGlobals({ window: win, document: doc, Node: FakeNode })
     })
 
     afterEach(function() {
-        mock.timers.reset()
-        delete globalThis.window
-        loaded.cleanup()
+        restore()
     })
 
-    //建立並掛載一個實例, 並於其getEditor外包一層計數(計數不改變其回傳), 供驗證「已銷毀之實例是否仍被匯流排呼叫」
-    function mountOne(props) {
-        let vm = makeVm(comp, props)
-        vm.mount()
-        vm.nGetEditor = 0
-        let orig = vm.getEditor
-        vm.getEditor = function() {
-            vm.nGetEditor++
-            return orig()
+    let mount = (props = { value: 'abc' }) => makeVm(loaded, props).mount()
+
+    let inputs = (vm) => {
+        vm.flush()
+        return vm.emitted
+    }
+
+    //focus, 焦點自 from 移至 to(null 為不在任何元素), 事件次序同瀏覽器
+    let focus = (vm, from, to) => {
+        doc.activeElement = to
+        if (from) {
+            win.fire('focusout', { target: from, relatedTarget: to })
         }
-        return vm
+        if (to) {
+            win.fire('focusin', { target: to, relatedTarget: from })
+        }
+        vm.flush()
     }
 
-    //經由存活實例之失焦流程發出全域disable, 再推進假時鐘50ms發出全域enable
-    function emitDisableEnable(vmLive) {
-        vmLive.bInElement = false
-        vmLive.value = 'a'
-        vmLive.valueTrans = 'b' //值不同, 才會進入emit流程
-        vmLive.onLostFocus()
-        let afterDisable = vmLive.quill.enableCalls.slice()
-        mock.timers.tick(50)
-        return afterDisable
+    //press, 按下 target; to 為因此取得焦點之元素, 未給者焦點不變
+    let press = (vm, target, to) => {
+        win.fire('mousedown', { target })
+        if (to !== undefined) {
+            focus(vm, doc.activeElement, to)
+        }
+        vm.flush()
     }
 
-    it('R08 掛載後於window登錄1個mousemove監聽, 且即vm.fMousemove', function() {
-        let vm = mountOne()
-        assert.strictEqual(win.count('mousemove'), 1)
-        assert.strictEqual(win.listeners.find(v => v.type === 'mousemove').fn, vm.fMousemove)
+    //edit, 點入編輯區並輸入
+    let edit = (vm, html = '<p>abcX</p>') => {
+        press(vm, vm.$refs.editor, vm.$refs.editor)
+        win.fire('mouseup', { target: vm.$refs.editor })
+        vm.quill.edit(html)
+        vm.flush()
+    }
+
+    let SENT = [['input', '<p>abcX</p>']]
+
+
+    describe('掛載', function() {
+
+        it('R03 於 $refs.editor 建立一個 Quill 實例, getEditor 回傳之; 未掛載者回傳 null', function() {
+            let vm = makeVm(loaded, {})
+            assert.equal(vm.getEditor(), null)
+            vm.mount()
+            assert.ok(vm.quill instanceof StubQuill)
+            assert.ok(vm.getEditor() === vm.quill, 'getEditor 須為該實例')
+            assert.ok(vm.quill.el === vm.$refs.editor, '須建立於 $refs.editor')
+        })
+
+        it('R03 重複呼叫 initQuill 不重建', function() {
+            let vm = mount()
+            let q = vm.quill
+            vm.initQuill()
+            assert.ok(vm.quill === q, '須沿用既有實例')
+            assert.equal(q.count(), 1)
+            assert.equal(q.converted.length, 1)
+        })
+
+        it('R08 監聽登錄於 window 與 document 之捕獲階段', function() {
+            mount()
+            let list = (t) => t.listeners.map((v) => `${v.type}:${v.capture}`).sort()
+            assert.deepEqual(list(win), ['blur:true', 'focusin:true', 'focusout:true', 'mousedown:true', 'mouseup:true'])
+            assert.deepEqual(list(doc), ['visibilitychange:true'])
+        })
+
     })
 
-    it('R08 銷毀後window不殘留本元件註冊之mousemove監聽(原以mousedown解除而殘留)', function() {
-        let vm = mountOne()
-        vm.destroy()
-        assert.strictEqual(win.count('mousemove'), 0)
-        assert.strictEqual(win.listeners.length, 0)
-    })
 
-    it('R08 銷毀後ev之disable/enable不再呼叫已銷毀之實例(不再以閉包持有)', function() {
-        let dead = mountOne()
-        let live = mountOne()
-        dead.destroy()
-        let n0 = dead.nGetEditor
-        emitDisableEnable(live)
-        assert.strictEqual(dead.nGetEditor, n0, '已銷毀實例之getEditor仍被匯流排呼叫')
-    })
+    describe('離開判定', function() {
 
-    it('R08 銷毀一個實例不影響存活實例: disable後關閉, 50ms後依各自editable還原', function() {
-        let dead = mountOne()
-        let liveEditable = mountOne({ editable: true })
-        let liveReadonly = mountOne({ editable: false })
-        dead.destroy()
-        emitDisableEnable(liveEditable)
-        //掛載時: editable者enable(false)再enable(true), 唯讀者只有enable(false); 其後disable(全關)與50ms後enable(依各自editable還原)
-        assert.deepStrictEqual(liveEditable.quill.enableCalls, [false, true, false, true])
-        assert.deepStrictEqual(liveReadonly.quill.enableCalls, [false, false, false])
-        assert.strictEqual(liveEditable.emitted.filter(v => v.name === 'input').length, 1)
-    })
+        //[說明, 編輯後之操作, 是否送出]
+        let cases = [
+            ['焦點移到元件外之元素', (vm) => focus(vm, vm.$refs.editor, outside), true],
+            ['焦點移走而不在任何元素(程式呼叫 blur)', (vm) => focus(vm, vm.$refs.editor, null), true],
+            ['焦點移到元件內之其他元素', (vm) => focus(vm, vm.$refs.editor, new FakeNode(vm.$el)), false],
+            ['按下元件外可聚焦處', (vm) => press(vm, outside, outside), true],
+            ['按下元件外不可聚焦處', (vm) => press(vm, outside, null), true],
+            ['按下元件外而焦點仍在編輯區', (vm) => press(vm, outside), false],
+            ['按下元件內不可聚焦處而失焦', (vm) => press(vm, vm.$el, null), false],
+            ['按下 window 本身(非節點)而焦點仍在編輯區', (vm) => press(vm, win), false],
+            ['視窗失焦', (vm) => win.fire('blur', { target: win }), true],
+            ['頁面內元素之 blur(捕獲階段亦會收到)', (vm) => win.fire('blur', { target: vm.$refs.editor }), false],
+            ['分頁隱藏', (vm) => {
+                doc.visibilityState = 'hidden'
+                doc.fire('visibilitychange', {})
+            }, true],
+            ['分頁恢復顯示', (vm) => doc.fire('visibilitychange', {}), false],
+            ['元件外之元素失焦', (vm) => win.fire('focusout', { target: outside, relatedTarget: null }), false],
+        ]
+        for (let [name, act, sent] of cases) {
+            it(`R06 ${name}: ${sent ? '送出一次' : '不送出'}`, function() {
+                let vm = mount()
+                edit(vm)
+                assert.deepEqual(inputs(vm), [], '編輯中')
+                act(vm)
+                assert.deepEqual(inputs(vm), sent ? SENT : [])
+            })
+        }
 
-    it('R08 建立→銷毀→再建立3輪: 每輪window之mousemove數等於存活數, 已銷毀實例從未再被匯流排呼叫', function() {
-        let keeper = mountOne() //全程存活, 作為發出事件之實例
-        let deads = []
-        for (let i = 0; i < 3; i++) {
-            let vm = mountOne()
-            assert.strictEqual(win.count('mousemove'), 2, `第${i + 1}輪建立後`)
+        it('R06 按下元件內不可聚焦處而失焦後, 下列各者送出: 按下元件外、焦點到元件外、視窗失焦', function() {
+            let acts = [
+                (vm) => press(vm, outside),
+                (vm) => focus(vm, null, outside),
+                () => win.fire('blur', { target: win }),
+            ]
+            for (let act of acts) {
+                let vm = mount()
+                edit(vm)
+                press(vm, vm.$el, null)
+                assert.deepEqual(inputs(vm), [])
+                act(vm)
+                assert.deepEqual(inputs(vm), SENT)
+                vm.destroy()
+            }
+        })
+
+        it('R06 按下元件內而放開後, 或焦點曾回到元件內(未收到放開), 其後之失焦視為離開', function() {
+            for (let end of [
+                (vm) => win.fire('mouseup', { target: vm.$el }),
+                (vm) => focus(vm, null, vm.$refs.editor),
+            ]) {
+                let vm = mount()
+                edit(vm)
+                press(vm, vm.$el)
+                end(vm)
+                focus(vm, vm.$refs.editor, null)
+                assert.deepEqual(inputs(vm), SENT)
+                vm.destroy()
+            }
+        })
+
+        it('R06 內容與 value 相同者不送出: 未編輯, 改後改回, 父層已更新為所送之值', function() {
+            let vm = mount({ value: '<p>abc</p>' })
+            press(vm, vm.$refs.editor, vm.$refs.editor)
+            focus(vm, vm.$refs.editor, outside)
+            assert.deepEqual(inputs(vm), [], '未編輯')
+            edit(vm)
+            vm.quill.edit('<p>abc</p>')
+            focus(vm, vm.$refs.editor, outside)
+            assert.deepEqual(inputs(vm), [], '改後改回')
+            vm.onInput = (v) => vm.set({ value: v })
+            edit(vm)
+            focus(vm, vm.$refs.editor, outside)
+            press(vm, vm.$refs.editor, vm.$refs.editor)
+            focus(vm, vm.$refs.editor, outside)
+            assert.deepEqual(inputs(vm), SENT, '父層已更新')
+        })
+
+        it('R06 父層不更新 value 者, 同一次離開只送一次; 回到元件內再離開, 或離開後內容又改變者, 另計', function() {
+            let vm = mount()
+            edit(vm)
+            focus(vm, vm.$refs.editor, outside)
+            press(vm, outside, outside)
+            win.fire('blur', { target: win })
+            assert.deepEqual(inputs(vm), SENT)
+            focus(vm, outside, vm.$refs.editor)
+            focus(vm, vm.$refs.editor, outside)
+            assert.deepEqual(inputs(vm), [...SENT, ...SENT], '回到元件內再離開')
+            vm.quill.edit('<p>new</p>')
+            press(vm, outside)
+            assert.deepEqual(inputs(vm), [...SENT, ...SENT, ['input', '<p>new</p>']], '離開後以 getEditor() 改變內容')
+        })
+
+        it('R08 送出延後至目前之更新之後: 失焦當下即被銷毀或移出頁面者不送出, 移回後可送出', function() {
+            let vm = mount()
+            edit(vm)
+            doc.activeElement = null
+            win.fire('focusout', { target: vm.$refs.editor, relatedTarget: null })
+            assert.deepEqual(vm.emitted, [], '失焦當下未送出')
+            vm.$el.isConnected = false
+            assert.deepEqual(inputs(vm), [], '移出頁面')
+            vm.$el.isConnected = true
+            press(vm, outside)
+            assert.deepEqual(inputs(vm), SENT, '移回後')
+
+            vm = mount()
+            edit(vm)
+            win.fire('focusout', { target: vm.$refs.editor, relatedTarget: null })
             vm.destroy()
-            deads.push({ vm, n: vm.nGetEditor })
-            assert.strictEqual(win.count('mousemove'), 1, `第${i + 1}輪銷毀後`)
-            emitDisableEnable(keeper)
-        }
-        for (let d of deads) {
-            assert.strictEqual(d.vm.nGetEditor, d.n, '已銷毀實例之getEditor仍被匯流排呼叫')
-        }
-        keeper.destroy()
-        assert.strictEqual(win.count('mousemove'), 0)
+            assert.deepEqual(inputs(vm), [], '已銷毀')
+        })
+
+        it('R06 兩個實例: 一者送出時, 另一者之可否編輯、內容、焦點皆不受影響', function() {
+            let a = mount()
+            let b = mount({ value: '<p>b</p>', editable: false })
+            edit(a)
+            let calls = 0
+            for (let vm of [a, b]) {
+                vm.quill.enable = () => {
+                    calls++
+                }
+            }
+            press(a, b.$refs.editor, b.$refs.editor)
+            assert.deepEqual(inputs(a), SENT)
+            assert.deepEqual(inputs(b), [])
+            assert.equal(calls, 0, '送出過程不切換任何實例之可否編輯')
+            assert.equal(b.quill.selections.length, 0)
+        })
+
     })
 
-    it('R08 銷毀後解除quill上之selection-change/text-change並釋放實例', function() {
-        let vm = mountOne()
-        let q = vm.quill
-        assert.strictEqual(q.handlers['selection-change'].length, 1)
-        assert.strictEqual(q.handlers['text-change'].length, 1)
-        vm.destroy()
-        assert.strictEqual(q.handlers['selection-change'].length, 0)
-        assert.strictEqual(q.handlers['text-change'].length, 0)
-        assert.strictEqual(vm.quill, null)
-    })
 
-    it('R08 未掛載即銷毀或重複銷毀, 不得移除其他存活實例之監聽(eventemitter3之off未給函數時會清空該事件全部監聽)', function() {
-        let live = mountOne()
-        let never = makeVm(comp) //未呼叫mount
-        assert.doesNotThrow(() => never.destroy())
-        let twice = mountOne()
-        twice.destroy()
-        assert.doesNotThrow(() => twice.destroy())
-        emitDisableEnable(live)
-        assert.deepStrictEqual(live.quill.enableCalls, [false, true, false, true])
-    })
+    describe('銷毀', function() {
 
-    it('R08 重複呼叫beforeDestroy不拋錯', function() {
-        let vm = mountOne()
-        vm.destroy()
-        assert.doesNotThrow(() => vm.destroy())
-        assert.strictEqual(win.count('mousemove'), 0)
+        it('R08 解除全部監聽並釋放實例; 不送出編輯中之內容; 不影響其他實例', function() {
+            let a = mount()
+            let b = mount()
+            let q = a.quill
+            edit(a)
+            a.destroy()
+            assert.equal(a.getEditor(), null)
+            assert.equal(q.count(), 0, 'Quill 實例上之監聽')
+            assert.deepEqual([win.listeners.length, doc.listeners.length], [5, 1], '只留另一實例之監聽')
+            press(b, outside, outside)
+            assert.deepEqual(inputs(a), [])
+            edit(b)
+            focus(b, b.$refs.editor, outside)
+            assert.deepEqual(inputs(b), SENT)
+            b.destroy()
+            assert.deepEqual([win.listeners.length, doc.listeners.length], [0, 0])
+        })
+
+        it('R08 只解除本元件於 Quill 實例之監聽, 使用端以 getEditor().on 登錄者保留', function() {
+            let vm = mount()
+            let q = vm.quill
+            let n = 0
+            q.on('text-change', () => {
+                n++
+            })
+            vm.destroy()
+            q.edit('<p>new</p>')
+            assert.equal(n, 1)
+            assert.equal(q.count(), 1)
+        })
+
+        it('R08 未掛載即銷毀, 或重複銷毀, 不拋錯且不影響其他實例', function() {
+            let live = mount()
+            makeVm(loaded, {}).destroy()
+            let twice = mount()
+            twice.destroy()
+            twice.destroy()
+            assert.deepEqual([win.listeners.length, doc.listeners.length], [5, 1])
+            assert.equal(live.quill.count(), 1)
+        })
+
+        it('R08 銷毀後父層改變 value、editable 不拋錯', function() {
+            let vm = mount()
+            let q = vm.quill
+            vm.destroy()
+            vm.set({ value: 'new', editable: false })
+            assert.equal(q.root.innerHTML, '<p>abc</p>')
+            assert.equal(q.enabled, true)
+        })
+
     })
 
 })
